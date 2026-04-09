@@ -1,0 +1,9 @@
+segment_label,patient_count,cluster_label,is_noise
+0,1223,0,False
+1,167,1,False
+2,122,2,False
+3,216,3,False
+4,35,4,False
+5,85,5,False
+6,142,6,False
+7,176,7,False
