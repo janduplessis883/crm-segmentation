@@ -8,12 +8,12 @@ from pathlib import Path
 os.environ.setdefault("MPLCONFIGDIR", str((Path.cwd() / ".matplotlib").resolve()))
 
 import matplotlib.pyplot as plt
+import numpy as np
 import pandas as pd
 import plotly.express as px
 import streamlit as st
 from sklearn.cluster import KMeans
 from sklearn.manifold import TSNE
-from yellowbrick.cluster import KElbowVisualizer
 
 from merge_crm_datasets import merge_dataframes
 from segmentation_utils import (
@@ -220,12 +220,54 @@ def build_cached_tsne_3d(
     return tsne_3d_df
 
 
-def make_yellowbrick_compatible_kmeans() -> KMeans:
-    model = KMeans(n_init=20, random_state=42)
-    # Yellowbrick 1.5 checks _estimator_type directly, while sklearn 1.8's
-    # KMeans no longer exposes it on the instance the way older versions did.
-    model._estimator_type = "clusterer"
-    return model
+def infer_elbow_value(k_values: list[int], distortions: list[float]) -> int | None:
+    if len(k_values) < 3:
+        return None
+
+    points = np.column_stack([k_values, distortions])
+    start_point = points[0]
+    end_point = points[-1]
+    line_vector = end_point - start_point
+    line_length = np.linalg.norm(line_vector)
+    if line_length == 0:
+        return None
+
+    distances = np.abs(
+        line_vector[0] * (start_point[1] - points[:, 1])
+        - (start_point[0] - points[:, 0]) * line_vector[1]
+    ) / line_length
+    interior_distances = distances[1:-1]
+    if len(interior_distances) == 0:
+        return None
+
+    return int(k_values[int(np.argmax(interior_distances)) + 1])
+
+
+@st.cache_data(show_spinner=False)
+def build_cached_kmeans_elbow(
+    cache_version: str,
+    raw_df: pd.DataFrame,
+    aggregate_patients: bool,
+    reference_date: str | None,
+    feature_columns: tuple[str, ...],
+    k_start: int,
+    k_end: int,
+):
+    feature_matrix = build_cached_feature_matrix(
+        cache_version=cache_version,
+        raw_df=raw_df,
+        aggregate_patients=aggregate_patients,
+        reference_date=reference_date,
+        feature_columns=feature_columns,
+    )
+    k_values = list(range(int(k_start), int(k_end) + 1))
+    distortions: list[float] = []
+    for cluster_count in k_values:
+        model = KMeans(n_clusters=cluster_count, n_init=20, random_state=42)
+        model.fit(feature_matrix)
+        distortions.append(float(model.inertia_))
+
+    return k_values, distortions, infer_elbow_value(k_values, distortions)
 
 
 @st.cache_data(show_spinner=False)
@@ -341,7 +383,7 @@ Replace this temporary text with the final extraction instructions when ready.
             """
 - **What it does:** K-means creates a chosen number of clusters and assigns each patient to the cluster with the nearest **average profile**.
 - **Why that can be useful:** it is **fast**, **stable**, and often a good baseline method for broad segmentation.
-- **What to look for:** use the **Yellowbrick elbow plot** as a guide for a sensible number of clusters, then check whether each cluster has a meaningful **clinical**, **risk**, or **operational** story.
+- **What to look for:** use the **elbow plot** as a guide for a sensible number of clusters, then check whether each cluster has a meaningful **clinical**, **risk**, or **operational** story.
 - **Main limitation:** you must decide the **number of clusters** beforehand, and different values of `k` can produce different narratives.
 - **Another limitation:** K-means works best when groups are relatively **compact** and **roughly balanced**. It is less suited to unusual patients or irregularly shaped groups.
 - **Practical warning:** K-means always places every patient into a cluster, even if some patients sit between groups. A tidy-looking result is not always a clinically trustworthy one.
@@ -443,7 +485,7 @@ with st.sidebar:
     else:
         kmeans_clusters = st.slider("n_clusters", min_value=2, max_value=20, value=8, step=1)
         elbow_k_range = st.slider(
-            "Yellowbrick elbow k range",
+            "Elbow k range",
             min_value=2,
             max_value=20,
             value=(2, 12),
@@ -629,27 +671,29 @@ else:
     row_two[1].plotly_chart(embedding_pca_figure, use_container_width=True, key="embedding_pca_fallback_chart")
 
 if clustering_method == "kmeans":
-    with st.expander("Yellowbrick elbow plot", expanded=True, icon=":material/show_chart:"):
-        kmeans_feature_matrix = build_cached_feature_matrix(
+    with st.expander("Elbow plot", expanded=True, icon=":material/show_chart:"):
+        k_values, distortions, elbow_value = build_cached_kmeans_elbow(
             cache_version=CACHE_VERSION,
             raw_df=raw_df,
             aggregate_patients=aggregate_patients,
             reference_date=reference_date_value.isoformat(),
             feature_columns=tuple(selected_features),
+            k_start=int(elbow_k_range[0]),
+            k_end=int(elbow_k_range[1]),
         )
-        visualizer = KElbowVisualizer(
-            make_yellowbrick_compatible_kmeans(),
-            k=(int(elbow_k_range[0]), int(elbow_k_range[1])),
-            metric="distortion",
-            timings=False,
-        )
-        visualizer.fit(kmeans_feature_matrix)
-        fig = visualizer.ax.figure
+        fig, ax = plt.subplots(figsize=(8, 4.5))
+        ax.plot(k_values, distortions, marker="o", linewidth=2)
+        ax.set_xlabel("Number of clusters (k)")
+        ax.set_ylabel("Distortion (inertia)")
+        ax.set_title("K-means elbow plot")
+        ax.grid(alpha=0.2)
+        if elbow_value is not None:
+            ax.axvline(elbow_value, color="#dc2626", linestyle="--", linewidth=1.5)
         st.pyplot(fig, use_container_width=True)
-        if visualizer.elbow_value_ is not None:
-            st.caption(f"Yellowbrick suggests k = {visualizer.elbow_value_}.")
+        if elbow_value is not None:
+            st.caption(f"The elbow heuristic suggests k = {elbow_value}.")
         else:
-            st.caption("Yellowbrick did not identify a single clear elbow in the selected range.")
+            st.caption("The elbow heuristic did not identify a single clear elbow in the selected range.")
         plt.close(fig)
 
 row_three = st.columns(2)

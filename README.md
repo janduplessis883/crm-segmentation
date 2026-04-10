@@ -87,7 +87,7 @@ The app lets you:
 
 - choose feature columns
 - switch between DBSCAN and agglomerative clustering
-- use K-means with a Yellowbrick elbow plot
+- use K-means with an elbow plot
 - tune clustering parameters
 - inspect PCA and t-SNE views
 - compare cluster sizes and disease prevalence
