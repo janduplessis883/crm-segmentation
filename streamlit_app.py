@@ -11,9 +11,11 @@ import matplotlib.pyplot as plt
 import numpy as np
 import pandas as pd
 import plotly.express as px
+from scipy.cluster.hierarchy import dendrogram
 import streamlit as st
 from sklearn.cluster import KMeans
 from sklearn.manifold import TSNE
+from sklearn.metrics import silhouette_samples
 
 from merge_crm_datasets import merge_dataframes
 from segmentation_utils import (
@@ -271,6 +273,70 @@ def build_cached_kmeans_elbow(
 
 
 @st.cache_data(show_spinner=False)
+def build_cached_silhouette_plot_data(
+    cache_version: str,
+    raw_df: pd.DataFrame,
+    aggregate_patients: bool,
+    reference_date: str | None,
+    feature_columns: tuple[str, ...],
+    cluster_labels: tuple[int, ...],
+):
+    feature_matrix = build_cached_feature_matrix(
+        cache_version=cache_version,
+        raw_df=raw_df,
+        aggregate_patients=aggregate_patients,
+        reference_date=reference_date,
+        feature_columns=feature_columns,
+    )
+    labels = np.asarray(cluster_labels)
+    valid_mask = labels != -1
+    valid_labels = labels[valid_mask]
+
+    if valid_mask.sum() < 2 or len(np.unique(valid_labels)) < 2:
+        return pd.DataFrame(columns=["cluster_label", "silhouette_value"]), None
+
+    sample_scores = silhouette_samples(feature_matrix[valid_mask], valid_labels)
+    silhouette_df = (
+        pd.DataFrame(
+            {
+                "cluster_label": valid_labels,
+                "silhouette_value": sample_scores,
+            }
+        )
+        .sort_values(["cluster_label", "silhouette_value"])
+        .reset_index(drop=True)
+    )
+    return silhouette_df, float(sample_scores.mean())
+
+
+def build_agglomerative_linkage_matrix(
+    children: np.ndarray,
+    distances: np.ndarray,
+    n_samples: int,
+) -> np.ndarray:
+    counts = np.zeros(children.shape[0], dtype=float)
+    for index, merge in enumerate(children):
+        merge_count = 0.0
+        for child_index in merge:
+            if child_index < n_samples:
+                merge_count += 1.0
+            else:
+                merge_count += counts[child_index - n_samples]
+        counts[index] = merge_count
+
+    return np.column_stack([children, distances, counts]).astype(float)
+
+
+def get_agglomerative_cut_distance(
+    distances: np.ndarray,
+    n_clusters: int,
+) -> float | None:
+    if n_clusters <= 1 or n_clusters > len(distances) + 1:
+        return None
+    return float(distances[-(n_clusters - 1)]) if n_clusters > 1 else None
+
+
+@st.cache_data(show_spinner=False)
 def run_cached_dbscan(
     cache_version: str,
     raw_df: pd.DataFrame,
@@ -354,6 +420,60 @@ Replace this temporary text with the final extraction instructions when ready.
 """
         )
 
+    with st.expander("Unsupervised Clustering of CRM Data", expanded=False, icon=":material/article:"):
+        st.markdown(
+            """
+### Unsupervised Clustering of Cardiovascular-Renal-Metabolic Patient Data
+
+The summary below rewrites the previous findings in Markdown format and includes the reference titles provided.
+
+#### 1. Cluster analysis of cardiorenal-syndrome patients
+
+- **Data and method**: Researchers used the French national medico-administrative PMSI database (13,665 patients with heart failure and chronic kidney disease). They applied agglomerative hierarchical clustering using Ward's method with squared Euclidean distance to baseline clinical variables to identify phenotypic subgroups.
+- **Phenogroups identified**:
+  - **Vascular-diabetes cluster**: Patients with high rates of diabetes and peripheral or coronary artery disease.
+  - **Vascular cluster**: Older patients with prevalent atrial fibrillation and valvular heart disease.
+  - **Metabolic cluster**: Predominantly diabetic, dyslipidaemic and obese patients.
+  - **Low-vascular cluster**: The largest group, characterised by fewer vascular comorbidities.
+- **Clinical outcomes**: The vascular cluster was associated with the highest risk of cardiovascular death, while the metabolic cluster was linked to an elevated risk of kidney replacement therapy.
+
+#### 2. Unsupervised clustering of longitudinal EHR measurements
+
+- **Methodology**: A Cleveland Clinic team compared 30 unsupervised clustering algorithms combining different assignment methods, centroid computations and distance metrics on simulated datasets built from body mass index, systolic blood pressure and random glucose. They found dynamic time warping with Partition Around Medoids (PAM) centroids performed best.
+- **Application**: The best algorithm was applied to a paediatric cohort. Clustering revealed BMI trajectories associated with differing risks of metabolic syndrome, demonstrating how unsupervised methods can uncover clinically relevant patterns in irregularly sampled EHR data.
+
+#### 3. Clustering unstructured clinical notes in heart-failure patients
+
+- **Approach**: A *Scientific Reports* study used natural-language processing to convert symptoms and complaints in unstructured clinical notes into vector representations and then clustered heart-failure patients based on complaint similarity.
+- **Findings**: Clustering produced a hierarchy of subgroups with distinctive manifestations of heart failure. Enrichment analysis showed that clusters corresponded to familiar etiologies and comorbidities, including ischemic heart disease, atrial fibrillation, obesity, hypertension, diabetes and chronic kidney disease. This hypothesis-free method provides a data-driven framework for classifying complex syndromes.
+
+#### 4. Phenotyping heart-failure patients with recovered ejection fraction
+
+- **Data and method**: In a cohort of 889 patients whose left-ventricular ejection fraction (LVEF) recovered from less than or equal to 35% to greater than or equal to 50%, researchers used the Partition Around Medoids (PAM) algorithm with Gower distance and silhouette analysis to determine an optimal seven-cluster solution.
+- **Cluster characteristics**: Each cluster was defined by distinct combinations of comorbidities. For example, Cluster 2 consisted entirely of patients with diabetes, while other clusters were characterised by atrial fibrillation, ischemic heart disease or device therapy.
+- **Outcomes**: Survival analysis showed significant differences in mortality between clusters.
+
+#### 5. Multimorbidity trajectory analysis from UK primary-care data
+
+- **Framework**: The M2Traj framework analysed electronic health records from 3.3 million individuals in the UK Clinical Practice Research Datalink. It used latent class analysis to learn clusters of co-occurring conditions within age- and sex-stratified groups.
+- **Trajectories**: Similar clusters across successive age bands were merged using hierarchical clustering to define 39 multimorbidity profiles, capturing cardiovascular and cardiometabolic patterns. Transitions between profiles were tracked to reconstruct life-course trajectories, revealing persistent disease patterns and critical transition points.
+
+#### 6. Other cardiovascular-related clustering studies
+
+- **Rheumatoid arthritis cohort**: An ACR abstract applied hierarchical clustering on principal components derived from clinical and demographic data in 951 rheumatoid-arthritis patients, identifying four clusters with differing cardiovascular risk profiles and comorbidities.
+- **Additional examples**: Numerous studies have used unsupervised clustering to phenotype heart-failure patients, such as latent class analysis or proteomic studies, and to characterise multimorbidity in large healthcare datasets. These efforts highlight the potential to identify vascular-dominant, metabolic-dominant or low-vascular phenotypes and associate them with outcomes and treatment responses.
+
+#### References
+
+1. **Unsupervised Cluster Analysis in Patients with Cardiorenal Syndromes** (*J Clin Med*, 2024) - Description of cardiorenal clusters and associated outcomes.
+2. **Unsupervised clustering of longitudinal clinical measurements in EHR** (*PLOS Digital Health*, 2024) - Comparison of 30 clustering algorithms and application to paediatric BMI trajectories.
+3. **Multiscale classification of heart failure phenotypes** (*Scientific Reports*, 2020) - NLP-based clustering of unstructured clinical notes to identify heart-failure phenotypes.
+4. **Unsupervised cluster analysis of patients with recovered LV ejection fraction** (*PLOS One*, 2021) - Partition-around-medoids clustering of patients with recovered LVEF.
+5. **M2Traj: Data-Driven Framework for Multimorbidity Trajectory** (*KDD*, 2018) - Latent class and hierarchical clustering of multimorbidity profiles in 3.3 million primary-care records.
+6. **Clustering analysis to phenotype cardiovascular risk in rheumatoid arthritis** (*ACR abstract*, 2024) - Hierarchical clustering to identify rheumatoid-arthritis phenogroups with different cardiovascular risk.
+"""
+        )
+
     with st.expander("About DBSCAN", expanded=False, icon=":material/bubble_chart:"):
         st.markdown(
             """
@@ -365,6 +485,9 @@ Replace this temporary text with the final extraction instructions when ready.
 - **Practical warning:** being labelled as **noise** does not mean the patient is invalid or clinically unimportant. It only means they do not strongly resemble a larger group under the chosen settings.
 """
         )
+        _, video_column, _ = st.columns([1, 2, 1])
+        with video_column:
+            st.video("https://youtu.be/WoR_crzMAhQ?si=fgho823HygcXexOn", width="stretch")
 
     with st.expander("About Agglomerative Clustering", expanded=False, icon=":material/account_tree:"):
         st.markdown(
@@ -377,6 +500,9 @@ Replace this temporary text with the final extraction instructions when ready.
 - **Practical warning:** these clusters are best treated as **broad similarity groups**, not as fixed disease categories or formal risk strata.
 """
         )
+        _, video_column, _ = st.columns([1, 2, 1])
+        with video_column:
+            st.video("https://youtu.be/7xHsRkOdVwo?si=ab9yAHTXEYyNrEYy", width="stretch")
 
     with st.expander("About K-means", expanded=False, icon=":material/scatter_plot:"):
         st.markdown(
@@ -389,6 +515,9 @@ Replace this temporary text with the final extraction instructions when ready.
 - **Practical warning:** K-means always places every patient into a cluster, even if some patients sit between groups. A tidy-looking result is not always a clinically trustworthy one.
 """
         )
+        _, video_column, _ = st.columns([1, 2, 1])
+        with video_column:
+            st.video("https://youtu.be/dyG9cj5RKL0?si=K6660vHxC5T_t2xn", width="stretch")
 
     with st.expander("About PCA and t-SNE", expanded=False, icon=":material/insights:"):
         st.markdown(
@@ -403,6 +532,9 @@ Replace this temporary text with the final extraction instructions when ready.
 - **Practical warning:** distances on PCA or t-SNE plots should be interpreted carefully. Points that look far apart on screen are not always equally far apart in a clinically meaningful sense.
 """
         )
+        _, video_column, _ = st.columns([1, 2, 1])
+        with video_column:
+            st.video("https://youtu.be/b-AvYLqLWd0?si=qtXrqeUakQ7t-aVv", width="stretch")
 
 with st.sidebar:
     st.header("Dataset")
@@ -670,8 +802,59 @@ if artifacts.k_distance is not None:
 else:
     row_two[1].plotly_chart(embedding_pca_figure, use_container_width=True, key="embedding_pca_fallback_chart")
 
+if (
+    clustering_method == "agglomerative"
+    and artifacts.agglomerative_children is not None
+    and artifacts.agglomerative_distances is not None
+):
+    with st.expander("Agglomerative dendrogram", expanded=True, icon=":material/account_tree:"):
+        sample_count = len(artifacts.prepared_df)
+        linkage_matrix = build_agglomerative_linkage_matrix(
+            artifacts.agglomerative_children,
+            artifacts.agglomerative_distances,
+            sample_count,
+        )
+        truncate_merge_count = min(40, sample_count - 1) if sample_count > 80 else None
+        cut_distance = get_agglomerative_cut_distance(
+            artifacts.agglomerative_distances,
+            int(n_clusters),
+        )
+
+        fig, ax = plt.subplots(figsize=(12, 5.5))
+        dendrogram_kwargs = {
+            "ax": ax,
+            "leaf_rotation": 90,
+            "leaf_font_size": 8,
+        }
+        if truncate_merge_count is not None:
+            dendrogram_kwargs.update(
+                {
+                    "truncate_mode": "lastp",
+                    "p": truncate_merge_count,
+                    "show_leaf_counts": True,
+                }
+            )
+        dendrogram(linkage_matrix, **dendrogram_kwargs)
+        if cut_distance is not None:
+            ax.axhline(cut_distance, color="#dc2626", linestyle="--", linewidth=1.5)
+        ax.set_title("Agglomerative clustering dendrogram")
+        ax.set_xlabel("Cluster merges" if truncate_merge_count is not None else "Patients")
+        ax.set_ylabel("Linkage distance")
+        ax.grid(alpha=0.15)
+        st.pyplot(fig, use_container_width=True)
+        if truncate_merge_count is not None:
+            st.caption(
+                f"Showing the last {truncate_merge_count} merges for readability. "
+                f"The red line marks the current cut for {int(n_clusters)} clusters."
+            )
+        elif cut_distance is not None:
+            st.caption(f"The red line marks the current cut for {int(n_clusters)} clusters.")
+        plt.close(fig)
+elif clustering_method == "agglomerative":
+    st.info("Dendrogram data is unavailable for the current agglomerative clustering backend.")
+
 if clustering_method == "kmeans":
-    with st.expander("Elbow plot", expanded=True, icon=":material/show_chart:"):
+    with st.expander("K-means diagnostics", expanded=True, icon=":material/show_chart:"):
         k_values, distortions, elbow_value = build_cached_kmeans_elbow(
             cache_version=CACHE_VERSION,
             raw_df=raw_df,
@@ -681,20 +864,76 @@ if clustering_method == "kmeans":
             k_start=int(elbow_k_range[0]),
             k_end=int(elbow_k_range[1]),
         )
-        fig, ax = plt.subplots(figsize=(8, 4.5))
-        ax.plot(k_values, distortions, marker="o", linewidth=2)
-        ax.set_xlabel("Number of clusters (k)")
-        ax.set_ylabel("Distortion (inertia)")
-        ax.set_title("K-means elbow plot")
-        ax.grid(alpha=0.2)
-        if elbow_value is not None:
-            ax.axvline(elbow_value, color="#dc2626", linestyle="--", linewidth=1.5)
-        st.pyplot(fig, use_container_width=True)
-        if elbow_value is not None:
-            st.caption(f"The elbow heuristic suggests k = {elbow_value}.")
-        else:
-            st.caption("The elbow heuristic did not identify a single clear elbow in the selected range.")
-        plt.close(fig)
+        silhouette_df, average_silhouette = build_cached_silhouette_plot_data(
+            cache_version=CACHE_VERSION,
+            raw_df=raw_df,
+            aggregate_patients=aggregate_patients,
+            reference_date=reference_date_value.isoformat(),
+            feature_columns=tuple(selected_features),
+            cluster_labels=tuple(artifacts.result_df[CLUSTER_COLUMN].astype(int).tolist()),
+        )
+
+        diagnostic_columns = st.columns(2)
+
+        with diagnostic_columns[0]:
+            fig, ax = plt.subplots(figsize=(8, 4.5))
+            ax.plot(k_values, distortions, marker="o", linewidth=2)
+            ax.set_xlabel("Number of clusters (k)")
+            ax.set_ylabel("Distortion (inertia)")
+            ax.set_title("K-means elbow plot")
+            ax.grid(alpha=0.2)
+            if elbow_value is not None:
+                ax.axvline(elbow_value, color="#dc2626", linestyle="--", linewidth=1.5)
+            st.pyplot(fig, use_container_width=True)
+            if elbow_value is not None:
+                st.caption(f"The elbow heuristic suggests k = {elbow_value}.")
+            else:
+                st.caption("The elbow heuristic did not identify a single clear elbow in the selected range.")
+            plt.close(fig)
+
+        with diagnostic_columns[1]:
+            if silhouette_df.empty or average_silhouette is None:
+                st.info("Silhouette data is unavailable for the current K-means configuration.")
+            else:
+                fig, ax = plt.subplots(figsize=(8, 4.5))
+                cluster_labels = sorted(silhouette_df["cluster_label"].unique().tolist())
+                color_positions = np.linspace(0, 1, max(len(cluster_labels), 2))
+                y_lower = 10
+
+                for index, cluster_label in enumerate(cluster_labels):
+                    cluster_values = silhouette_df.loc[
+                        silhouette_df["cluster_label"] == cluster_label,
+                        "silhouette_value",
+                    ].to_numpy()
+                    cluster_size = len(cluster_values)
+                    y_upper = y_lower + cluster_size
+                    color = plt.cm.tab20(color_positions[index])
+                    ax.fill_betweenx(
+                        np.arange(y_lower, y_upper),
+                        0,
+                        cluster_values,
+                        facecolor=color,
+                        edgecolor=color,
+                        alpha=0.8,
+                    )
+                    ax.text(-0.08, y_lower + (cluster_size / 2), str(cluster_label), va="center")
+                    y_lower = y_upper + 10
+
+                lower_limit = min(-0.1, float(silhouette_df["silhouette_value"].min()) - 0.05)
+                upper_limit = max(1.0, float(silhouette_df["silhouette_value"].max()) + 0.05)
+                ax.axvline(average_silhouette, color="#dc2626", linestyle="--", linewidth=1.5)
+                ax.set_xlim([lower_limit, upper_limit])
+                ax.set_xlabel("Silhouette coefficient")
+                ax.set_ylabel("Cluster")
+                ax.set_title(f"Silhouette plot for k = {int(kmeans_clusters)}")
+                ax.set_yticks([])
+                ax.grid(axis="x", alpha=0.2)
+                st.pyplot(fig, use_container_width=True)
+                st.caption(
+                    f"The red line marks the average silhouette score for the current solution: "
+                    f"{average_silhouette:.4f}."
+                )
+                plt.close(fig)
 
 row_three = st.columns(2)
 row_three[0].plotly_chart(embedding_pca_figure, use_container_width=True, key="embedding_pca_chart")

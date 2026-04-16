@@ -92,6 +92,8 @@ class SegmentationArtifacts:
     silhouette: float | None
     k_distance: np.ndarray | None
     embeddings: EmbeddingArtifacts
+    agglomerative_children: np.ndarray | None = None
+    agglomerative_distances: np.ndarray | None = None
 
 
 DBSCANArtifacts = SegmentationArtifacts
@@ -682,14 +684,25 @@ def _make_agglomerative_model(
     linkage: str,
     metric: str,
 ) -> AgglomerativeClustering:
-    kwargs = {"n_clusters": n_clusters, "linkage": linkage}
+    kwargs = {
+        "n_clusters": n_clusters,
+        "linkage": linkage,
+        "compute_distances": True,
+    }
     if linkage == "ward":
         metric = "euclidean"
 
     try:
         return AgglomerativeClustering(metric=metric, **kwargs)
     except TypeError:
-        return AgglomerativeClustering(affinity=metric, **kwargs)
+        try:
+            return AgglomerativeClustering(affinity=metric, **kwargs)
+        except TypeError:
+            kwargs.pop("compute_distances", None)
+            try:
+                return AgglomerativeClustering(metric=metric, **kwargs)
+            except TypeError:
+                return AgglomerativeClustering(affinity=metric, **kwargs)
 
 
 def run_agglomerative_segmentation(
@@ -745,6 +758,8 @@ def run_agglomerative_segmentation(
         silhouette=_safe_silhouette(feature_artifacts.transformed_matrix, labels),
         k_distance=None,
         embeddings=embeddings,
+        agglomerative_children=getattr(model, "children_", None),
+        agglomerative_distances=getattr(model, "distances_", None),
     )
 
 
